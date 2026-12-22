@@ -24,6 +24,7 @@ LIGHT_GOLD = colors.HexColor("#E8D8B5")
 DARK_INK = colors.HexColor("#2D241E")
 MUTED_INK = colors.HexColor("#7B6854")
 ACCENT_RED = colors.HexColor("#8C2D19")
+LINK_COLOR = colors.HexColor("#6B4C2A")
 
 
 def _register_fonts() -> None:
@@ -53,8 +54,20 @@ def _safe_filename(title: str, child_name: str) -> str:
     return f"{safe or 'Skazka'}.pdf"
 
 
+def _normalize_link(bot_link: str) -> tuple[str, str]:
+    """Возвращает (короткий текст для отображения, полный URL для клика)."""
+    raw = (bot_link or "https://clck.ru/3XnAnN").strip()
+    if raw.startswith(("http://", "https://")):
+        url = raw
+        display = re.sub(r"^https?://", "", raw).rstrip("/")
+    else:
+        url = f"https://{raw}"
+        display = raw.rstrip("/")
+    return display, url
+
+
 def _prepare_compressed_image(image_path: Path, max_px: int = 1000) -> tuple[io.BytesIO, int, int]:
-    """Resizes & JPEG-compresses PNG/WebP illustrations so the PDF stays ~150-300 KB."""
+    """Оптимизирует иллюстрацию в JPEG, чтобы PDF весил ~250–450 КБ."""
     with PILImage.open(image_path) as img:
         if img.mode in ("RGBA", "LA", "P"):
             bg = PILImage.new("RGB", img.size, (253, 249, 240))
@@ -80,7 +93,7 @@ def build_tale_pdf(
     tale_text: str,
     child_name: str,
     image_path: Path | None,
-    bot_link: str = "max.ru",
+    bot_link: str = "https://clck.ru/3XnAnN",
 ) -> Path:
     """Создаёт оформленную A4 PDF-книжку и возвращает путь к временному файлу."""
     _register_fonts()
@@ -89,6 +102,7 @@ def build_tale_pdf(
     output_path = tmp_dir / _safe_filename(title, child_name)
 
     page_w, page_h = A4
+    display_link, full_url = _normalize_link(bot_link)
 
     def draw_page_decor(canvas, doc):
         canvas.saveState()
@@ -103,11 +117,30 @@ def build_tale_pdf(
         canvas.setLineWidth(0.6)
         canvas.rect(14.5 * mm, 14.5 * mm, page_w - 29 * mm, page_h - 29 * mm, stroke=1, fill=0)
 
-        canvas.setFont("FairySerif-Italic", 8.5)
+        # Нижний колонтитул: название бота + кликабельная ссылка
+        footer_y = 16.5 * mm
+        prefix = "Бот «Сказки и байки» • "
+        canvas.setFont("FairySerif-Italic", 8.8)
         canvas.setFillColor(MUTED_INK)
-        footer_text = f"Персональная русская сказка • {bot_link}"
-        canvas.drawString(20 * mm, 16.5 * mm, footer_text)
-        canvas.drawRightString(page_w - 20 * mm, 16.5 * mm, f"— {doc.page} —")
+        canvas.drawString(20 * mm, footer_y, prefix)
+
+        prefix_w = canvas.stringWidth(prefix, "FairySerif-Italic", 8.8)
+        link_x = 20 * mm + prefix_w
+        link_w = canvas.stringWidth(display_link, "FairySerif-Italic", 8.8)
+
+        canvas.setFillColor(LINK_COLOR)
+        canvas.drawString(link_x, footer_y, display_link)
+        canvas.setStrokeColor(LINK_COLOR)
+        canvas.setLineWidth(0.4)
+        canvas.line(link_x, footer_y - 1.2, link_x + link_w, footer_y - 1.2)
+        canvas.linkURL(
+            full_url,
+            (link_x, footer_y - 2, link_x + link_w, footer_y + 9),
+            relative=0,
+        )
+
+        canvas.setFillColor(MUTED_INK)
+        canvas.drawRightString(page_w - 20 * mm, footer_y, f"— {doc.page} —")
         canvas.restoreState()
 
     doc = SimpleDocTemplate(
@@ -137,12 +170,12 @@ def build_tale_pdf(
         leading=25,
         alignment=TA_CENTER,
         textColor=ACCENT_RED,
-        spaceAfter=10,
+        spaceAfter=8,
     )
     ornament_style = ParagraphStyle(
         "Ornament",
         fontName="FairySerif",
-        fontSize=12,
+        fontSize=11,
         leading=14,
         alignment=TA_CENTER,
         textColor=GOLD_BORDER,
@@ -160,9 +193,9 @@ def build_tale_pdf(
     )
 
     story = [
-        Paragraph(f"Персональная русская сказка для {escape(child_name)}", subtitle_style),
+        Paragraph(f"Персональная русская сказка • Главный герой: {escape(child_name)}", subtitle_style),
         Paragraph(escape(title), title_style),
-        Paragraph("✦  ❦  ✦", ornament_style),
+        Paragraph("—  ♦  —", ornament_style),
     ]
 
     if image_path and image_path.is_file():
@@ -180,7 +213,7 @@ def build_tale_pdf(
         story.append(Paragraph(escape(para), body_style))
 
     story.append(Spacer(1, 6 * mm))
-    story.append(Paragraph("✦  Конец сказки  ✦", ornament_style))
+    story.append(Paragraph("—  ♦  Конец сказки  ♦  —", ornament_style))
 
     doc.build(story, onFirstPage=draw_page_decor, onLaterPages=draw_page_decor)
     return output_path
