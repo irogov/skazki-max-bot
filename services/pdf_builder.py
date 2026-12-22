@@ -56,7 +56,7 @@ def _safe_filename(title: str, child_name: str) -> str:
 
 def _normalize_link(bot_link: str) -> tuple[str, str]:
     """Возвращает (короткий текст для отображения, полный URL для клика)."""
-    raw = (bot_link or "https://clck.ru/3XnAnN").strip()
+    raw = (bot_link or "https://clck.ru/3XnJyR").strip()
     if raw.startswith(("http://", "https://")):
         url = raw
         display = re.sub(r"^https?://", "", raw).rstrip("/")
@@ -93,7 +93,7 @@ def build_tale_pdf(
     tale_text: str,
     child_name: str,
     image_path: Path | None,
-    bot_link: str = "https://clck.ru/3XnAnN",
+    bot_link: str = "https://clck.ru/3XnJyR",
 ) -> Path:
     """Создаёт оформленную A4 PDF-книжку и возвращает путь к временному файлу."""
     _register_fonts()

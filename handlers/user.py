@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import shutil
+import time
 from pathlib import Path
 
 from maxapi import F, Router
@@ -69,6 +70,9 @@ user_router = Router()
 STATE_WAIT_NAME = "wait_child_name"
 STATE_WAIT_CUSTOM_PROBLEM = "wait_custom_problem"
 STATE_WAIT_EXTRA = "wait_extra_detail"
+_START_LOCKS: dict[int, asyncio.Lock] = {}
+_LAST_START_TS: dict[int, float] = {}
+START_DEBOUNCE_SEC = 5.0
 
 
 def _summary_text(draft: dict) -> str:
@@ -157,16 +161,26 @@ async def _send_pdf_file_only(
 
 # ---------- Вход и команды ----------
 
+async def _handle_start_dedup(event) -> None:
+    chat_id, user_id, first_name = extract_context(event)
+    lock = _START_LOCKS.setdefault(user_id, asyncio.Lock())
+    async with lock:
+        now = time.monotonic()
+        if now - _LAST_START_TS.get(user_id, 0.0) < START_DEBOUNCE_SEC:
+            logger.info("Skipped duplicate start event for user %s", user_id)
+            return
+        _LAST_START_TS[user_id] = now
+        await _render_home(get_bot(event), chat_id, user_id, first_name, source_message=None)
+
+
 @user_router.bot_started()
 async def on_bot_started(event: BotStarted):
-    chat_id, user_id, first_name = extract_context(event)
-    await _render_home(get_bot(event), chat_id, user_id, first_name, source_message=None)
+    await _handle_start_dedup(event)
 
 
 @user_router.message_created(Command("start"))
 async def cmd_start(event: MessageCreated):
-    chat_id, user_id, first_name = extract_context(event)
-    await _render_home(get_bot(event), chat_id, user_id, first_name, source_message=None)
+    await _handle_start_dedup(event)
 
 
 @user_router.message_created(Command("help"))
