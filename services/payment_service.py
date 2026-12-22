@@ -50,30 +50,66 @@ class PaymentService:
     def is_stub(self) -> bool:
         return self.settings.mode == "stub"
 
-    async def create_yookassa_payment(
+    def build_yookassa_payload(
         self,
         pack: TariffPack,
         max_user_id: int,
         local_payment_id: int,
-    ) -> tuple[str, str]:
-        """Создаёт платёж в ЮKassa REST API v3. Возвращает (external_id, confirmation_url)."""
-        if not self.settings.shop_id or not self.settings.secret_key:
-            raise RuntimeError("YOOKASSA_SHOP_ID и YOOKASSA_SECRET_KEY не заполнены в .env")
+        customer_email: str,
+    ) -> dict:
+        description = f"Пакет «{pack.title}» (персональные сказки)"
+        amount_str = f"{pack.amount_rub}.00"
 
-        payload = {
-            "amount": {"value": f"{pack.amount_rub}.00", "currency": "RUB"},
+        receipt: dict = {
+            "customer": {"email": customer_email.strip()},
+            "items": [
+                {
+                    "description": description[:128],
+                    "quantity": 1,
+                    "amount": {"value": amount_str, "currency": "RUB"},
+                    "vat_code": self.settings.vat_code,
+                    "payment_mode": "full_payment",
+                    "payment_subject": "service",
+                    "measure": "piece",
+                }
+            ],
+        }
+        if self.settings.tax_system_code is not None:
+            receipt["tax_system_code"] = self.settings.tax_system_code
+
+        return {
+            "amount": {"value": amount_str, "currency": "RUB"},
             "capture": True,
             "confirmation": {
                 "type": "redirect",
                 "return_url": self.settings.return_url,
             },
-            "description": f"Пакет «{pack.title}» (персональные сказки)",
+            "description": description[:128],
+            "receipt": receipt,
             "metadata": {
                 "max_user_id": str(max_user_id),
                 "local_payment_id": str(local_payment_id),
                 "pack_code": pack.code,
             },
         }
+
+    async def create_yookassa_payment(
+        self,
+        pack: TariffPack,
+        max_user_id: int,
+        local_payment_id: int,
+        customer_email: str,
+    ) -> tuple[str, str]:
+        """Создаёт платёж в ЮKassa REST API v3 с фискальным чеком (54-ФЗ)."""
+        if not self.settings.shop_id or not self.settings.secret_key:
+            raise RuntimeError("YOOKASSA_SHOP_ID и YOOKASSA_SECRET_KEY не заполнены в .env")
+
+        payload = self.build_yookassa_payload(
+            pack=pack,
+            max_user_id=max_user_id,
+            local_payment_id=local_payment_id,
+            customer_email=customer_email,
+        )
         headers = {"Idempotence-Key": str(uuid.uuid4())}
         auth = aiohttp.BasicAuth(self.settings.shop_id, self.settings.secret_key)
 

@@ -1,3 +1,4 @@
+import io
 from pathlib import Path
 import re
 import tempfile
@@ -50,6 +51,28 @@ def _safe_filename(title: str, child_name: str) -> str:
     safe = re.sub(r"[^0-9A-Za-zА-Яа-яЁё_\-\s]", "", raw)
     safe = re.sub(r"\s+", "_", safe)[:64].strip("_")
     return f"{safe or 'Skazka'}.pdf"
+
+
+def _prepare_compressed_image(image_path: Path, max_px: int = 1000) -> tuple[io.BytesIO, int, int]:
+    """Resizes & JPEG-compresses PNG/WebP illustrations so the PDF stays ~150-300 KB."""
+    with PILImage.open(image_path) as img:
+        if img.mode in ("RGBA", "LA", "P"):
+            bg = PILImage.new("RGB", img.size, (253, 249, 240))
+            rgba = img.convert("RGBA")
+            bg.paste(rgba, mask=rgba.split()[-1])
+            rgb = bg
+        else:
+            rgb = img.convert("RGB")
+
+        w, h = rgb.size
+        if max(w, h) > max_px:
+            rgb.thumbnail((max_px, max_px), PILImage.Resampling.LANCZOS)
+            w, h = rgb.size
+
+        buf = io.BytesIO()
+        rgb.save(buf, format="JPEG", quality=80, optimize=True)
+        buf.seek(0)
+        return buf, w, h
 
 
 def build_tale_pdf(
@@ -143,14 +166,13 @@ def build_tale_pdf(
     ]
 
     if image_path and image_path.is_file():
-        with PILImage.open(image_path) as pil_img:
-            img_w, img_h = pil_img.size
+        img_buf, img_w, img_h = _prepare_compressed_image(image_path)
         max_w = page_w - 48 * mm
         max_h = 88 * mm
         scale = min(max_w / img_w, max_h / img_h)
         draw_w = img_w * scale
         draw_h = img_h * scale
-        story.append(Image(str(image_path), width=draw_w, height=draw_h))
+        story.append(Image(img_buf, width=draw_w, height=draw_h))
         story.append(Spacer(1, 7 * mm))
 
     paragraphs = [p.strip() for p in tale_text.split("\n") if p.strip()]

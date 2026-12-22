@@ -119,6 +119,12 @@ def shop_kb():
     return kb.as_markup()
 
 
+def email_input_kb():
+    kb = InlineKeyboardBuilder()
+    kb.row(CallbackButton(text="⬅️ Назад к тарифам", payload="shop:open", intent=Intent.NEGATIVE))
+    return kb.as_markup()
+
+
 def stub_payment_kb(payment_id: int):
     kb = InlineKeyboardBuilder()
     kb.row(
@@ -132,7 +138,7 @@ def stub_payment_kb(payment_id: int):
     return kb.as_markup()
 
 
-def yookassa_payment_kb(payment_id: int, pay_url: str):
+def yookassa_payment_kb(payment_id: int, pay_url: str, pack_code: str):
     kb = InlineKeyboardBuilder()
     kb.row(LinkButton(text="💳 Перейти к оплате", url=pay_url))
     kb.row(
@@ -140,6 +146,13 @@ def yookassa_payment_kb(payment_id: int, pay_url: str):
             text="🔄 Я оплатил — проверить",
             payload=f"pay:check:{payment_id}",
             intent=Intent.POSITIVE,
+        )
+    )
+    kb.row(
+        CallbackButton(
+            text="✉️ Изменить email для чека",
+            payload=f"shop:change_email:{pack_code}",
+            intent=Intent.DEFAULT,
         )
     )
     kb.row(CallbackButton(text="⬅️ Назад к тарифам", payload="shop:open", intent=Intent.NEGATIVE))

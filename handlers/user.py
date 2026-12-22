@@ -22,6 +22,7 @@ from database.crud import (
     save_generated_tale,
     save_ui_message_id,
     set_session,
+    set_user_receipt_email,
 )
 from handlers.helpers import (
     delete_msg_safe,
@@ -30,7 +31,13 @@ from handlers.helpers import (
     get_bot,
     send_fresh_ui,
 )
+from handlers.payments import (
+    STATE_WAIT_RECEIPT_EMAIL,
+    create_and_show_yookassa_invoice,
+    is_valid_email,
+)
 from keyboards.kb import (
+    email_input_kb,
     after_tale_kb,
     age_kb,
     cancel_kb,
@@ -53,6 +60,7 @@ from lexicon.lexicon import (
 from services.assets_manager import pick_illustration, resolve_illustration
 from services.fairytale import generate_personalized_story, prepare_book
 from services.fairytale_properties import AGE_GROUPS, PROBLEM_TOPICS
+from services.payment_service import TARIFF_PACKS
 from services.pdf_builder import build_tale_pdf
 
 logger = logging.getLogger(__name__)
@@ -687,6 +695,49 @@ async def handle_text_input(event: MessageCreated):
         state, draft = await get_session(conn, user_id)
 
     old_mid = draft.get("ui_message_id")
+
+    if state == STATE_WAIT_RECEIPT_EMAIL:
+        if not is_valid_email(text):
+            new_mid = await send_fresh_ui(
+                bot=bot,
+                chat_id=chat_id,
+                text="⚠️ Похоже, это некорректный email. Введите адрес вида <i>name@mail.ru</i>:",
+                attachments=[email_input_kb()],
+                parse_mode=ParseMode.HTML,
+                old_message_id=old_mid,
+            )
+            async with get_db_connection() as conn:
+                draft["ui_message_id"] = new_mid
+                await set_session(conn, user_id, STATE_WAIT_RECEIPT_EMAIL, draft)
+            return
+
+        pack_code = draft.pop("pending_pack_code", None)
+        async with get_db_connection() as conn:
+            await set_user_receipt_email(conn, user_id, text)
+            await set_session(conn, user_id, None, draft)
+
+        pack = TARIFF_PACKS.get(pack_code or "")
+        if pack is None:
+            new_mid = await send_fresh_ui(
+                bot=bot,
+                chat_id=chat_id,
+                text="✅ Email сохранён! Выберите пакет сказок:",
+                attachments=[shop_kb()],
+                old_message_id=old_mid,
+            )
+            async with get_db_connection() as conn:
+                await save_ui_message_id(conn, user_id, new_mid)
+            return
+
+        await create_and_show_yookassa_invoice(
+            bot=bot,
+            chat_id=chat_id,
+            user_id=user_id,
+            pack=pack,
+            customer_email=text,
+            old_message_id=old_mid,
+        )
+        return
 
     if state == STATE_WAIT_NAME:
         if len(text) > 40:

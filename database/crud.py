@@ -408,3 +408,25 @@ async def complete_payment_and_add_credits(
     )
     new_balance = await add_credits(conn, max_user_id, tales_count)
     return True, tales_count, new_balance
+
+
+async def get_user_receipt_email(conn: aiosqlite.Connection, max_user_id: int) -> str | None:
+    cur = await conn.execute(
+        "SELECT receipt_email FROM users WHERE max_user_id = ?",
+        (max_user_id,),
+    )
+    row = await cur.fetchone()
+    await cur.close()
+    val = row["receipt_email"] if row else None
+    return str(val).strip() if val else None
+
+
+async def set_user_receipt_email(
+    conn: aiosqlite.Connection,
+    max_user_id: int,
+    email: str,
+) -> None:
+    await conn.execute(
+        "UPDATE users SET receipt_email = ? WHERE max_user_id = ?",
+        (email.strip(), max_user_id),
+    )

@@ -45,6 +45,9 @@ class PaymentSettings:
     shop_id: str
     secret_key: str
     return_url: str
+    vat_code: int
+    tax_system_code: int | None
+    fallback_receipt_email: str
 
 
 @dataclass
@@ -76,14 +79,11 @@ def load_config(path: str | None = None) -> Config:
     data_dir = Path(raw_data_dir) if raw_data_dir else _resolve_default_data_dir()
 
     raw_db_path = env.str("SQLITE_DB_PATH", "").strip()
-    if raw_db_path:
-        db_path = raw_db_path
-    else:
-        db_path = str(data_dir / "skazki.db")
-
-    # Иллюстрации ищем сначала в persistent-папке (/app/data/assets и /app/data),
-    # а затем во встроенной папке assets/ проекта
+    db_path = raw_db_path if raw_db_path else str(data_dir / "skazki.db")
     extra_assets_dirs = (data_dir / "assets", data_dir)
+
+    raw_tax = env.str("YOOKASSA_TAX_SYSTEM_CODE", "").strip()
+    tax_system_code = int(raw_tax) if raw_tax else None
 
     return Config(
         bot=BotSettings(
@@ -113,5 +113,8 @@ def load_config(path: str | None = None) -> Config:
             shop_id=env.str("YOOKASSA_SHOP_ID", "").strip(),
             secret_key=env.str("YOOKASSA_SECRET_KEY", "").strip(),
             return_url=env.str("YOOKASSA_RETURN_URL", "https://max.ru").strip(),
+            vat_code=env.int("YOOKASSA_VAT_CODE", 1),
+            tax_system_code=tax_system_code,
+            fallback_receipt_email=env.str("YOOKASSA_FALLBACK_EMAIL", "").strip(),
         ),
     )

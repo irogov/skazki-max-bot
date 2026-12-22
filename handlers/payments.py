@@ -1,4 +1,5 @@
 import logging
+import re
 
 from maxapi import F, Router
 from maxapi.enums.parse_mode import ParseMode
@@ -11,17 +12,114 @@ from database.crud import (
     create_payment_record,
     ensure_user,
     get_payment_record,
+    get_session,
     get_user_credits,
+    get_user_receipt_email,
     save_ui_message_id,
+    set_session,
     update_payment_external_id,
 )
-from handlers.helpers import edit_or_send, extract_context, get_bot
-from keyboards.kb import main_menu_kb, shop_kb, stub_payment_kb, yookassa_payment_kb
+from handlers.helpers import edit_or_send, extract_context, get_bot, send_fresh_ui
+from keyboards.kb import (
+    email_input_kb,
+    main_menu_kb,
+    shop_kb,
+    stub_payment_kb,
+    yookassa_payment_kb,
+)
 from lexicon.lexicon import format_balance_word
-from services.payment_service import TARIFF_PACKS
+from services.payment_service import TARIFF_PACKS, TariffPack
 
 logger = logging.getLogger(__name__)
 payment_router = Router()
+
+STATE_WAIT_RECEIPT_EMAIL = "wait_receipt_email"
+EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]{2,}$")
+
+
+def is_valid_email(value: str) -> bool:
+    return len(value) <= 120 and bool(EMAIL_RE.match(value.strip()))
+
+
+async def create_and_show_yookassa_invoice(
+    bot,
+    chat_id: int,
+    user_id: int,
+    pack: TariffPack,
+    customer_email: str,
+    source_message=None,
+    old_message_id: str | None = None,
+) -> None:
+    rt = get_runtime()
+    try:
+        async with get_db_connection() as conn:
+            payment_id = await create_payment_record(
+                conn=conn,
+                max_user_id=user_id,
+                pack_code=pack.code,
+                tales_count=pack.tales_count,
+                amount_rub=pack.amount_rub,
+                provider="yookassa",
+            )
+        ext_id, pay_url = await rt.payment_service.create_yookassa_payment(
+            pack=pack,
+            max_user_id=user_id,
+            local_payment_id=payment_id,
+            customer_email=customer_email,
+        )
+        async with get_db_connection() as conn:
+            await update_payment_external_id(conn, payment_id, ext_id)
+    except Exception:
+        logger.exception("Failed to create YooKassa payment")
+        err_text = "⚠️ Не удалось создать платёж. Попробуйте чуть позже."
+        if source_message is not None:
+            mid = await edit_or_send(
+                bot=bot,
+                chat_id=chat_id,
+                text=err_text,
+                attachments=[shop_kb()],
+                source_message=source_message,
+            )
+        else:
+            mid = await send_fresh_ui(
+                bot=bot,
+                chat_id=chat_id,
+                text=err_text,
+                attachments=[shop_kb()],
+                old_message_id=old_message_id,
+            )
+        async with get_db_connection() as conn:
+            await save_ui_message_id(conn, user_id, mid)
+        return
+
+    text = (
+        f"💳 <b>Заказ #{payment_id}</b>\n\n"
+        f"Пакет: <b>{pack.title}</b> — <b>{pack.amount_rub} ₽</b>\n"
+        f"Чек придёт на: <code>{customer_email}</code>\n\n"
+        "1. Нажмите «💳 Перейти к оплате».\n"
+        "2. После оплаты вернитесь сюда и нажмите «🔄 Я оплатил — проверить»."
+    )
+    kb = yookassa_payment_kb(payment_id, pay_url, pack.code)
+    if source_message is not None:
+        mid = await edit_or_send(
+            bot=bot,
+            chat_id=chat_id,
+            text=text,
+            attachments=[kb],
+            parse_mode=ParseMode.HTML,
+            source_message=source_message,
+        )
+    else:
+        mid = await send_fresh_ui(
+            bot=bot,
+            chat_id=chat_id,
+            text=text,
+            attachments=[kb],
+            parse_mode=ParseMode.HTML,
+            old_message_id=old_message_id,
+        )
+    async with get_db_connection() as conn:
+        await save_ui_message_id(conn, user_id, mid)
 
 
 @payment_router.message_callback(F.callback.payload == "shop:open")
@@ -34,6 +132,9 @@ async def open_shop(event: MessageCallback):
     async with get_db_connection() as conn:
         await ensure_user(conn, user_id, first_name, rt.config.bot.free_tales_on_start)
         credits = await get_user_credits(conn, user_id)
+        _, draft = await get_session(conn, user_id)
+        draft.pop("pending_pack_code", None)
+        await set_session(conn, user_id, None, draft)
 
     mode_note = (
         "\n\n🧪 <i>Включён тестовый режим оплаты (заглушка): деньги не списываются.</i>"
@@ -55,6 +156,35 @@ async def open_shop(event: MessageCallback):
     )
     async with get_db_connection() as conn:
         await save_ui_message_id(conn, user_id, mid)
+
+
+@payment_router.message_callback(F.callback.payload.startswith("shop:change_email:"))
+async def change_receipt_email(event: MessageCallback):
+    await event.answer()
+    chat_id, user_id, _ = extract_context(event)
+    pack_code = event.callback.payload.split(":", 2)[2]
+    pack = TARIFF_PACKS.get(pack_code)
+    if not pack:
+        return
+
+    mid = await edit_or_send(
+        bot=get_bot(event),
+        chat_id=chat_id,
+        text=(
+            f"✉️ Введите новый <b>email для электронного чека</b> "
+            f"(пакет «{pack.title} — {pack.amount_rub} ₽»):\n"
+            "<i>Например: name@mail.ru</i>"
+        ),
+        attachments=[email_input_kb()],
+        parse_mode=ParseMode.HTML,
+        source_message=event.message,
+    )
+    async with get_db_connection() as conn:
+        _, draft = await get_session(conn, user_id)
+        draft["pending_pack_code"] = pack.code
+        if mid:
+            draft["ui_message_id"] = mid
+        await set_session(conn, user_id, STATE_WAIT_RECEIPT_EMAIL, draft)
 
 
 @payment_router.message_callback(F.callback.payload.startswith("shop:buy:"))
@@ -96,50 +226,40 @@ async def start_purchase(event: MessageCallback):
             await save_ui_message_id(conn, user_id, mid)
         return
 
-    try:
-        async with get_db_connection() as conn:
-            payment_id = await create_payment_record(
-                conn=conn,
-                max_user_id=user_id,
-                pack_code=pack.code,
-                tales_count=pack.tales_count,
-                amount_rub=pack.amount_rub,
-                provider="yookassa",
-            )
-        ext_id, pay_url = await rt.payment_service.create_yookassa_payment(
-            pack=pack,
-            max_user_id=user_id,
-            local_payment_id=payment_id,
-        )
-        async with get_db_connection() as conn:
-            await update_payment_external_id(conn, payment_id, ext_id)
-    except Exception:
-        logger.exception("Failed to create YooKassa payment")
-        await edit_or_send(
+    # В боевом режиме ЮKassa нужен email для фискального чека по 54-ФЗ
+    async with get_db_connection() as conn:
+        saved_email = await get_user_receipt_email(conn, user_id)
+
+    customer_email = saved_email or rt.config.payment.fallback_receipt_email
+    if not customer_email:
+        mid = await edit_or_send(
             bot=bot,
             chat_id=chat_id,
-            text="⚠️ Не удалось создать платёж. Попробуйте чуть позже.",
-            attachments=[shop_kb()],
+            text=(
+                f"✉️ Для формирования чека по 54-ФЗ укажите ваш <b>email</b> "
+                f"(мы запомним его, чтобы не спрашивать снова):\n"
+                f"<i>Пакет: {pack.title} — {pack.amount_rub} ₽</i>"
+            ),
+            attachments=[email_input_kb()],
+            parse_mode=ParseMode.HTML,
             source_message=event.message,
         )
+        async with get_db_connection() as conn:
+            _, draft = await get_session(conn, user_id)
+            draft["pending_pack_code"] = pack.code
+            if mid:
+                draft["ui_message_id"] = mid
+            await set_session(conn, user_id, STATE_WAIT_RECEIPT_EMAIL, draft)
         return
 
-    text = (
-        f"💳 <b>Заказ #{payment_id}</b>\n\n"
-        f"Пакет: <b>{pack.title}</b> — <b>{pack.amount_rub} ₽</b>\n\n"
-        "1. Нажмите «💳 Перейти к оплате».\n"
-        "2. После оплаты вернитесь сюда и нажмите «🔄 Я оплатил — проверить»."
-    )
-    mid = await edit_or_send(
+    await create_and_show_yookassa_invoice(
         bot=bot,
         chat_id=chat_id,
-        text=text,
-        attachments=[yookassa_payment_kb(payment_id, pay_url)],
-        parse_mode=ParseMode.HTML,
+        user_id=user_id,
+        pack=pack,
+        customer_email=customer_email,
         source_message=event.message,
     )
-    async with get_db_connection() as conn:
-        await save_ui_message_id(conn, user_id, mid)
 
 
 @payment_router.message_callback(F.callback.payload.startswith("pay:stub_confirm:"))
