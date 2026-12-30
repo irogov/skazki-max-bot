@@ -48,25 +48,53 @@ def _find_candidates(prefix: str | None = None) -> list[Path]:
     return _list_images_in_dir(BUNDLED_ASSETS_DIR, prefix)
 
 
-def pick_illustration(topic: str) -> Path | None:
+def pick_illustration(
+    topic: str,
+    exclude_filenames: set[str] | None = None,
+) -> Path | None:
     """
     Приоритет подбора картинки:
-    1) Тематическая (sleep_1.png .. sleep_5.png) — сначала в /app/data/assets и /app/data, затем в assets/
-    2) Универсальная сказочная (magic_1.png .. magic_5.png)
-    3) Любая доступная картинка (сначала в /app/data*, затем стартовые 1.png–3.png в assets/)
+    1) Тематическая (sleep_1..5, food_1..5, tidy_1..5 и т.д.) — сначала в /app/data/assets и /app/data, затем в assets/
+    2) Универсальная сказочная (magic_1..5)
+    3) Любая доступная картинка
+    По возможности исключает файлы из exclude_filenames, чтобы иллюстрации не повторялись у одного пользователя.
     """
     candidates = _find_candidates(topic)
     if not candidates and topic != "magic":
         candidates = _find_candidates("magic")
     if not candidates:
         candidates = _find_candidates(None)
-    return random.choice(candidates) if candidates else None
+    if not candidates:
+        return None
+
+    if exclude_filenames:
+        fresh = [p for p in candidates if p.name not in exclude_filenames]
+        if fresh:
+            return random.choice(fresh)
+
+    return random.choice(candidates)
 
 
 def resolve_illustration(filename: str | None, fallback_topic: str = "magic") -> Path | None:
-    if filename:
-        for directory in _all_search_dirs():
-            candidate = directory / filename
-            if candidate.is_file():
-                return candidate
+    """Safely resolves a stored image filename inside configured assets directories only."""
+    if isinstance(filename, str):
+        clean_name = filename.strip()
+        if (
+            clean_name
+            and "/" not in clean_name
+            and "\\" not in clean_name
+            and clean_name not in {".", ".."}
+            and Path(clean_name).name == clean_name
+            and Path(clean_name).suffix.lower() in IMAGE_EXTENSIONS
+        ):
+            for directory in _all_search_dirs():
+                if not directory.is_dir():
+                    continue
+                try:
+                    base_resolved = directory.resolve()
+                    candidate = (directory / clean_name).resolve()
+                    if candidate.is_relative_to(base_resolved) and candidate.is_file():
+                        return candidate
+                except OSError:
+                    continue
     return pick_illustration(fallback_topic)

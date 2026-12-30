@@ -50,7 +50,7 @@ async def close_db() -> None:
 async def get_db_connection() -> AsyncIterator[aiosqlite.Connection]:
     """
     Provides an exclusive atomic SQLite transaction (BEGIN IMMEDIATE).
-    Guarantees safe concurrent access for credits and payment updates.
+    Rolls back cleanly on any BaseException (including asyncio.CancelledError).
     """
     if _db_conn is None or _db_lock is None:
         raise RuntimeError("SQLite database is not initialized. Call init_db() first.")
@@ -60,6 +60,9 @@ async def get_db_connection() -> AsyncIterator[aiosqlite.Connection]:
         try:
             yield _db_conn
             await _db_conn.execute("COMMIT")
-        except Exception:
-            await _db_conn.execute("ROLLBACK")
+        except BaseException:
+            try:
+                await _db_conn.execute("ROLLBACK")
+            except Exception as rollback_err:
+                logger.debug("SQLite ROLLBACK skipped/failed: %s", rollback_err)
             raise
